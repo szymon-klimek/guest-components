@@ -12,36 +12,65 @@ use tracing::warn;
 
 const DCU_NODES_DIR: &str = "/sys/devices/virtual/kfd/kfd/topology/nodes";
 
-pub fn detect_platform() -> bool {
-    if !Path::new("/dev/mkfd").exists() {
-        return false;
-    }
-
-    let std::result::Result::Ok(entries) = fs::read_dir(DCU_NODES_DIR) else {
-        warn!("Cannot read DCU nodes directory: {DCU_NODES_DIR}");
-        return false;
-    };
-
-    for entry in entries {
-        let std::result::Result::Ok(entry) = entry else {
-            warn!("Cannot read DCU node entry");
-            continue;
-        };
-
-        let file_name = entry.file_name();
-        let file_name_str = file_name.to_string_lossy();
-
-        if file_name_str != "." && file_name_str != ".." {
-            return true;
-        }
-    }
-
-    false
-}
-
 #[derive(Serialize, Deserialize)]
 struct DcuEvidence {
     attestation_reports: Vec<AttestationReport>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DcuDetector {
+    tee: kbs_types::Tee,
+}
+
+impl DcuDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::HygonDcu,
+        }
+    }
+}
+
+impl Default for DcuDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for DcuDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "hygon-dcu-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        if !Path::new("/dev/mkfd").exists() {
+            return Ok(None);
+        }
+
+        let std::result::Result::Ok(entries) = fs::read_dir(DCU_NODES_DIR) else {
+            warn!("Cannot read DCU nodes directory: {DCU_NODES_DIR}");
+            return Ok(None);
+        };
+
+        for entry in entries {
+            let std::result::Result::Ok(entry) = entry else {
+                warn!("Cannot read DCU node entry");
+                continue;
+            };
+
+            let file_name = entry.file_name();
+            let file_name_str = file_name.to_string_lossy();
+
+            if file_name_str != "." && file_name_str != ".." {
+                return Ok(Some(Box::new(DcuAttester::default())));
+            }
+        }
+
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +78,10 @@ pub struct DcuAttester {}
 
 #[async_trait::async_trait]
 impl Attester for DcuAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::HygonDcu
+    }
+
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         let mut mnonce = [0u8; 64];
         if report_data.len() > 64 {

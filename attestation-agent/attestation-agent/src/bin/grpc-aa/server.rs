@@ -193,7 +193,10 @@ impl AttestationAgentService for AA {
     ) -> Result<Response<GetTeeTypeResponse>, Status> {
         debug!("AA (grpc): get tee type ...");
 
-        let tee = self.inner.get_tee_type();
+        let tee = self.inner.get_tee_type().map_err(|e| {
+            error!("AA (grpc): detect tee type failed:\n {e:?}");
+            Status::internal(format!("[ERROR:{AGENT_NAME}] AA get tee type failed"))
+        })?;
 
         let tee = serde_json::to_string(&tee)
             .map_err(|e| {
@@ -216,7 +219,12 @@ impl AttestationAgentService for AA {
     ) -> Result<Response<GetAdditionalTeesResponse>, Status> {
         debug!("AA (grpc): get additional tees ...");
 
-        let additional_tee = self.inner.get_additional_tees();
+        let additional_tee = self.inner.get_additional_tees().map_err(|e| {
+            error!("AA (grpc): detect additional tees failed:\n {e:?}");
+            Status::internal(format!(
+                "[ERROR:{AGENT_NAME}] AA get additional tees failed"
+            ))
+        })?;
 
         let mut reply = GetAdditionalTeesResponse {
             additional_tees: vec![],

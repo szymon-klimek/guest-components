@@ -6,19 +6,19 @@
 use crate::config::coco_as::CoCoASConfig;
 
 use anyhow::*;
-use attester::{BoxedAttester, detect_tee_type};
+use attester::SharedAttester;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-#[derive(Default)]
 pub struct CoCoASTokenGetter {
     as_uri: String,
+    attester: SharedAttester,
 }
 
 impl CoCoASTokenGetter {
     pub async fn get_token(&self) -> Result<Vec<u8>> {
-        let primary_tee = detect_tee_type();
-        let attester = BoxedAttester::try_from(primary_tee)?;
+        let attester = &self.attester;
+        let primary_tee = attester.get_tee();
         let evidence = attester.get_evidence(vec![]).await?;
 
         let tee_string = serde_json::to_string(&primary_tee)?
@@ -59,9 +59,10 @@ impl CoCoASTokenGetter {
 }
 
 impl CoCoASTokenGetter {
-    pub fn new(config: &CoCoASConfig) -> Self {
+    pub fn new(config: &CoCoASConfig, attester: SharedAttester) -> Self {
         Self {
             as_uri: config.url.clone(),
+            attester,
         }
     }
 }

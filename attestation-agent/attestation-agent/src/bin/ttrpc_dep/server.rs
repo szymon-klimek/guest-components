@@ -154,7 +154,13 @@ impl AttestationAgentService for AA {
     ) -> ::ttrpc::Result<GetTeeTypeResponse> {
         debug!("AA (ttrpc): get tee type ...");
 
-        let tee = self.inner.get_tee_type();
+        let tee = self.inner.get_tee_type().map_err(|e| {
+            error!("AA (ttrpc): detect tee type failed:\n {e:?}");
+            let mut error_status = ::ttrpc::proto::Status::new();
+            error_status.set_code(Code::INTERNAL);
+            error_status.set_message(format!("[ERROR:{AGENT_NAME}] AA-KBC get tee type failed"));
+            ::ttrpc::Error::RpcStatus(error_status)
+        })?;
 
         let res = serde_json::to_string(&tee)
             .map_err(|e| {
@@ -181,7 +187,15 @@ impl AttestationAgentService for AA {
     ) -> ::ttrpc::Result<GetAdditionalTeesResponse> {
         debug!("AA (ttrpc): get additional tees ...");
 
-        let additional_tee = self.inner.get_additional_tees();
+        let additional_tee = self.inner.get_additional_tees().map_err(|e| {
+            error!("AA (ttrpc): detect additional tees failed:\n {e:?}");
+            let mut error_status = ::ttrpc::proto::Status::new();
+            error_status.set_code(Code::INTERNAL);
+            error_status.set_message(format!(
+                "[ERROR:{AGENT_NAME}] AA-KBC get additional tees failed"
+            ));
+            ::ttrpc::Error::RpcStatus(error_status)
+        })?;
 
         let mut res = GetAdditionalTeesResponse::new();
         for tee in additional_tee {

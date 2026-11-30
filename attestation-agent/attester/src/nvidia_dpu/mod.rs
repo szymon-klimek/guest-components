@@ -89,39 +89,6 @@ pub struct DpuDeviceEvidence {
     pub report_data_signature: Vec<u8>,
 }
 
-/// Detect if NVIDIA BlueField-3 DPU hardware is available on the platform.
-///
-/// Scans PCI sysfs for devices matching the BF3 vendor:device IDs.
-/// This distinguishes BlueField-3 from regular ConnectX NICs which have
-/// different PCI device IDs.
-pub fn detect_platform() -> bool {
-    // Scan PCI devices for BF3-specific device IDs
-    let Ok(entries) = std::fs::read_dir(PCI_DEVICES_PATH) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let vendor_path = entry.path().join("vendor");
-        let device_path = entry.path().join("device");
-
-        let vendor = std::fs::read_to_string(&vendor_path)
-            .unwrap_or_default()
-            .trim()
-            .trim_start_matches("0x")
-            .to_lowercase();
-        let device = std::fs::read_to_string(&device_path)
-            .unwrap_or_default()
-            .trim()
-            .trim_start_matches("0x")
-            .to_lowercase();
-
-        if vendor == NVIDIA_MLX_VENDOR_ID && BF3_DEVICE_IDS.iter().any(|id| device == *id) {
-            return true;
-        }
-    }
-
-    false
-}
-
 /// Sign report_data with DICE alias private key for freshness binding.
 /// Returns the raw signature bytes (DER-encoded ECDSA P-384).
 /// Returns error if the key is unavailable (unsigned evidence is not acceptable).
@@ -142,11 +109,77 @@ fn sign_report_data(report_data: &[u8]) -> Result<Vec<u8>> {
     Ok(signature.to_bytes().to_vec())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NvidiaDpuDetector {
+    tee: kbs_types::Tee,
+}
+
+impl NvidiaDpuDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::NvidiaDpu,
+        }
+    }
+}
+
+impl Default for NvidiaDpuDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for NvidiaDpuDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "nvidia-dpu-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    /// Detect if NVIDIA BlueField-3 DPU hardware is available on the platform.
+    ///
+    /// Scans PCI sysfs for devices matching the BF3 vendor:device IDs.
+    /// This distinguishes BlueField-3 from regular ConnectX NICs which have
+    /// different PCI device IDs.
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        // Scan PCI devices for BF3-specific device IDs
+        let Ok(entries) = std::fs::read_dir(PCI_DEVICES_PATH) else {
+            return Ok(None);
+        };
+        for entry in entries.flatten() {
+            let vendor_path = entry.path().join("vendor");
+            let device_path = entry.path().join("device");
+
+            let vendor = std::fs::read_to_string(&vendor_path)
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("0x")
+                .to_lowercase();
+            let device = std::fs::read_to_string(&device_path)
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("0x")
+                .to_lowercase();
+
+            if vendor == NVIDIA_MLX_VENDOR_ID && BF3_DEVICE_IDS.iter().any(|id| device == *id) {
+                return Ok(Some(Box::new(NvidiaDpuAttester::default())));
+            }
+        }
+
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NvidiaDpuAttester {}
 
 #[async_trait::async_trait]
 impl Attester for NvidiaDpuAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::NvidiaDpu
+    }
+
     /// Collect attestation evidence from the DPU device.
     ///
     /// The `report_data` parameter is used as a nonce to bind the evidence
@@ -194,6 +227,7 @@ impl NvidiaDpuAttester {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TeeDetector;
 
     #[test]
     fn test_nvidia_dpu_evidence_serialize_deserialize_roundtrip() {
@@ -232,11 +266,10 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_platform_no_device() {
-        // On CI/dev machines without actual NVIDIA DPU hardware, detection should
-        // return false gracefully without panicking.
-        let result = detect_platform();
-        // We just verify it doesn't panic
-        let _ = result;
+    fn detect_tee() {
+        // Detection must succeed without panicking, whether DPU hardware is
+        // present or absent on the machine running this test.
+        let result = NvidiaDpuDetector::new().detect_tee();
+        assert!(result.is_ok());
     }
 }

@@ -27,9 +27,6 @@ use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::debug;
-pub fn detect_platform() -> bool {
-    Path::new("/dev/csv-guest").exists()
-}
 
 #[derive(Serialize, Deserialize)]
 struct HskCek {
@@ -59,6 +56,43 @@ struct CsvEvidence {
     /// - CCEL: <https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#cc-event-log-acpi-table>
     /// - AAEL in TCG2 encoding: <https://github.com/confidential-containers/trustee/blob/main/kbs/docs/confidential-containers-eventlog.md>
     cc_eventlog: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CsvDetector {
+    tee: kbs_types::Tee,
+}
+
+impl CsvDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Csv,
+        }
+    }
+}
+
+impl Default for CsvDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for CsvDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "csv-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        if !Path::new("/dev/csv-guest").exists() {
+            return Ok(None);
+        }
+
+        Ok(Some(Box::new(CsvAttester::default())))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -93,6 +127,10 @@ async fn download_hskcek_from_kds(sn: &[u8]) -> Result<Vec<u8>> {
 
 #[async_trait::async_trait]
 impl Attester for CsvAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Csv
+    }
+
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         if report_data.len() > 64 {
             bail!("CSV Attester: Report data must be no more than 64 bytes");

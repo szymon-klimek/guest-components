@@ -24,15 +24,49 @@ const SEV_GUEST_FALLBACK_DEVICE: &str = "/sys/devices/platform/sev-guest";
 // The VMPL value is set to 0, which means the report is generated at the highest privilege level.
 pub const VMPL: u8 = 0;
 
-pub fn detect_platform() -> bool {
-    TsmReportPath::new(TsmReportProvider::Sev).is_ok()
-        || Path::new(SEV_GUEST_FALLBACK_DEVICE).exists()
-}
-
 #[derive(Serialize, Deserialize)]
 struct SnpEvidence {
     attestation_report: AttestationReport,
     cert_chain: Option<Vec<CertTableEntry>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SnpDetector {
+    tee: kbs_types::Tee,
+}
+
+impl SnpDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Snp,
+        }
+    }
+}
+
+impl Default for SnpDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for SnpDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "snp-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        if TsmReportPath::new(TsmReportProvider::Sev).is_ok()
+            || Path::new(SEV_GUEST_FALLBACK_DEVICE).exists()
+        {
+            Ok(Some(Box::new(SnpAttester::default())))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -40,6 +74,10 @@ pub struct SnpAttester {}
 
 #[async_trait::async_trait]
 impl Attester for SnpAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Snp
+    }
+
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         if report_data.len() > 64 {
             bail!("SNP Attester: Report data must be no more than 64 bytes");

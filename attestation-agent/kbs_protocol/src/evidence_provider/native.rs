@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use attester::{BoxedAttester, TeeEvidence, detect_attestable_devices, detect_tee_type};
+use attester::{Attesters, TeeEvidence};
 use kbs_types::Tee;
 
 use super::EvidenceProvider;
@@ -14,40 +14,29 @@ use super::EvidenceProvider;
 use crate::{Error, Result};
 
 pub struct NativeEvidenceProvider {
-    primary_tee: Tee,
-    primary_attester: BoxedAttester,
-    additional_attesters: Vec<(Tee, BoxedAttester)>,
+    attesters: Attesters,
 }
 
 impl NativeEvidenceProvider {
     pub fn new() -> Result<Self> {
-        let primary_tee = detect_tee_type();
-        let primary_attester = BoxedAttester::try_from(primary_tee).map_err(|e| {
-            Error::NativeEvidenceProvider(format!("failed to initialize primary attester: {e}"))
+        let attesters = Attesters::new().map_err(|e| {
+            Error::NativeEvidenceProvider(format!("failed to initialize attesters: {e}"))
         })?;
-        let additional_attesters = detect_attestable_devices()
-            .into_iter()
-            .map(|tee| -> Result<_> {
-                let boxed_attester = TryInto::<BoxedAttester>::try_into(tee).map_err(|e| {
-                    Error::NativeEvidenceProvider(format!(
-                        "failed to initialize additional attester: {e}"
-                    ))
-                })?;
-                Ok((tee, boxed_attester))
-            })
-            .collect::<Result<Vec<(Tee, BoxedAttester)>>>()?;
-        Ok(Self {
-            primary_tee,
-            primary_attester,
-            additional_attesters,
-        })
+        Ok(Self { attesters })
+    }
+}
+
+impl From<Attesters> for NativeEvidenceProvider {
+    fn from(attesters: Attesters) -> Self {
+        Self { attesters }
     }
 }
 
 #[async_trait]
 impl EvidenceProvider for NativeEvidenceProvider {
     async fn primary_evidence(&self, runtime_data: Vec<u8>) -> Result<TeeEvidence> {
-        self.primary_attester
+        let attester = self.attesters.get_primary_attester();
+        attester
             .get_evidence(runtime_data)
             .await
             .map_err(|e| Error::GetEvidence(e.to_string()))
@@ -55,13 +44,14 @@ impl EvidenceProvider for NativeEvidenceProvider {
 
     async fn get_additional_evidence(&self, runtime_data: Vec<u8>) -> Result<String> {
         let mut additional_evidences_map = HashMap::new();
+        let attesters = self.attesters.get_additional_attesters();
 
-        for (tee, attester) in &self.additional_attesters {
+        for attester in attesters.iter() {
             let evidence = attester
                 .get_evidence(runtime_data.to_vec())
                 .await
                 .map_err(|e| Error::GetEvidence(e.to_string()))?;
-            additional_evidences_map.insert(tee, evidence);
+            additional_evidences_map.insert(attester.get_tee(), evidence);
         }
 
         if additional_evidences_map.is_empty() {
@@ -75,6 +65,6 @@ impl EvidenceProvider for NativeEvidenceProvider {
     }
 
     async fn get_tee_type(&self) -> Result<Tee> {
-        Ok(self.primary_tee)
+        Ok(self.attesters.get_primary_tee())
     }
 }

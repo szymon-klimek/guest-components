@@ -6,6 +6,12 @@
 use anyhow::*;
 use kbs_types::{HashAlgorithm, Tee};
 
+mod tee_detector;
+pub use tee_detector::TeeDetector;
+
+mod attesters;
+pub use attesters::Attesters;
+
 pub mod sample;
 pub mod sample_device;
 #[cfg(any(test, feature = "test-utils"))]
@@ -53,150 +59,8 @@ pub mod nvidia_dpu;
 
 pub type BoxedAttester = Box<dyn Attester + Send + Sync>;
 
-impl TryFrom<Tee> for BoxedAttester {
-    type Error = anyhow::Error;
-
-    fn try_from(value: Tee) -> Result<Self> {
-        let attester: Box<dyn Attester + Send + Sync> = match value {
-            Tee::Sample => Box::<sample::SampleAttester>::default(),
-            Tee::SampleDevice => Box::<sample_device::SampleDeviceAttester>::default(),
-            Tee::Tdx => {
-                #[cfg(feature = "tdx-attester")]
-                {
-                    Box::new(tdx::TdxAttester::new())
-                }
-
-                #[cfg(not(feature = "tdx-attester"))]
-                {
-                    bail!("`tdx-attester` feature is not enabled!");
-                }
-            }
-            Tee::Sgx => {
-                #[cfg(feature = "sgx-attester")]
-                {
-                    Box::new(sgx_dcap::SgxDcapAttester::default())
-                }
-
-                #[cfg(not(feature = "sgx-attester"))]
-                {
-                    bail!("`sgx-attester` feature is not enabled!");
-                }
-            }
-            Tee::AzSnpVtpm => {
-                #[cfg(feature = "az-snp-vtpm-attester")]
-                {
-                    Box::new(az_snp_vtpm::AzSnpVtpmAttester)
-                }
-
-                #[cfg(not(feature = "az-snp-vtpm-attester"))]
-                {
-                    bail!("`az-snp-vtpm-attester` feature is not enabled!");
-                }
-            }
-            Tee::AzTdxVtpm => {
-                #[cfg(feature = "az-tdx-vtpm-attester")]
-                {
-                    Box::new(az_tdx_vtpm::AzTdxVtpmAttester)
-                }
-
-                #[cfg(not(feature = "az-tdx-vtpm-attester"))]
-                {
-                    bail!("`az-tdx-vtpm-attester` feature is not enabled!");
-                }
-            }
-            Tee::Cca => {
-                #[cfg(feature = "cca-attester")]
-                {
-                    Box::new(cca::CcaAttester::default())
-                }
-
-                #[cfg(not(feature = "cca-attester"))]
-                {
-                    bail!("`cca-attester` feature is not enabled!");
-                }
-            }
-            Tee::Snp => {
-                #[cfg(feature = "snp-attester")]
-                {
-                    Box::new(snp::SnpAttester::default())
-                }
-
-                #[cfg(not(feature = "snp-attester"))]
-                {
-                    bail!("`snp-attester` feature is not enabled!");
-                }
-            }
-            Tee::Csv => {
-                #[cfg(feature = "csv-attester")]
-                {
-                    Box::new(csv::CsvAttester::default())
-                }
-
-                #[cfg(not(feature = "csv-attester"))]
-                {
-                    bail!("`csv-attester` feature is not enabled!");
-                }
-            }
-            Tee::HygonDcu => {
-                #[cfg(feature = "hygon-dcu-attester")]
-                {
-                    Box::new(hygon_dcu::DcuAttester::default())
-                }
-
-                #[cfg(not(feature = "hygon-dcu-attester"))]
-                {
-                    bail!("`hygon-dcu-attester` feature is not enabled!");
-                }
-            }
-            Tee::Se => {
-                #[cfg(feature = "se-attester")]
-                {
-                    Box::new(se::SeAttester::default())
-                }
-
-                #[cfg(not(feature = "se-attester"))]
-                {
-                    bail!("`se-attester` feature is not enabled!");
-                }
-            }
-            Tee::Tpm => {
-                #[cfg(feature = "tpm-attester")]
-                {
-                    Box::new(tpm::TpmAttester::new()?)
-                }
-
-                #[cfg(not(feature = "tpm-attester"))]
-                {
-                    bail!("`tpm-attester` feature is not enabled!");
-                }
-            }
-            Tee::Nvidia => {
-                #[cfg(feature = "nvidia-attester")]
-                {
-                    Box::new(nvidia::NvAttester::default())
-                }
-
-                #[cfg(not(feature = "nvidia-attester"))]
-                {
-                    bail!("`nvidia-attester` feature is not enabled!");
-                }
-            }
-            Tee::NvidiaDpu => {
-                #[cfg(feature = "nvidia-dpu-attester")]
-                {
-                    Box::new(nvidia_dpu::NvidiaDpuAttester::default())
-                }
-
-                #[cfg(not(feature = "nvidia-dpu-attester"))]
-                {
-                    bail!("`nvidia-dpu-attester` feature is not enabled!");
-                }
-            }
-        };
-
-        Ok(attester)
-    }
-}
+/// A shared attester instance; cloning the handle does not repeat detection.
+pub type SharedAttester = std::sync::Arc<dyn Attester + Send + Sync>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InitDataResult {
@@ -211,6 +75,9 @@ pub type TeeEvidence = serde_json::Value;
 
 #[async_trait::async_trait]
 pub trait Attester {
+    /// Returns this attester's platform identity without probing hardware.
+    fn get_tee(&self) -> Tee;
+
     /// Call the hardware driver to get the Hardware specific evidence.
     /// The parameter `report_data` will be used as the user input of the
     /// evidence to avoid reply attack.
@@ -261,106 +128,4 @@ pub trait Attester {
     fn ccel_hash_algorithm(&self) -> HashAlgorithm {
         panic!("Unimplemented")
     }
-}
-
-// Detect which TEE platform the KBC running environment is.
-pub fn detect_tee_type() -> Tee {
-    #[cfg(feature = "tdx-attester")]
-    if tdx::detect_platform() {
-        return Tee::Tdx;
-    }
-
-    #[cfg(feature = "sgx-attester")]
-    if sgx_dcap::detect_platform() {
-        return Tee::Sgx;
-    }
-
-    #[cfg(feature = "az-tdx-vtpm-attester")]
-    if az_tdx_vtpm::detect_platform() {
-        return Tee::AzTdxVtpm;
-    }
-
-    #[cfg(feature = "az-snp-vtpm-attester")]
-    if az_snp_vtpm::detect_platform() {
-        return Tee::AzSnpVtpm;
-    }
-
-    #[cfg(feature = "snp-attester")]
-    if snp::detect_platform() {
-        return Tee::Snp;
-    }
-
-    #[cfg(feature = "csv-attester")]
-    if csv::detect_platform() {
-        return Tee::Csv;
-    }
-
-    #[cfg(feature = "cca-attester")]
-    if cca::detect_platform() {
-        return Tee::Cca;
-    }
-
-    #[cfg(feature = "se-attester")]
-    if se::detect_platform() {
-        return Tee::Se;
-    }
-
-    // Kept as the last entry after all vTPM TEE attesters (i.e., az-*-vtpm-attester).
-    #[cfg(feature = "tpm-attester")]
-    if tpm::detect_platform() {
-        tracing::warn!(
-            "The TPM device was detected, but please note that it is not bound to the TEE, so there may be security risks."
-        );
-        return Tee::Tpm;
-    }
-
-    tracing::warn!(
-        "No TEE platform detected. Sample Attester will be used.
-         If you are expecting to collect evidence from inside a confidential guest,
-         either your guest is not configured correctly, or your attestation client
-         was not built with support for the platform.
-
-         Verify that your guest is a confidential guest and that your client
-         (such as kbs-client or attestation-agent) was built with the feature
-         corresponding to your platform.
-
-         Attestation will continue using the fallback sample attester."
-    );
-    Tee::Sample
-}
-
-/// Get any additional TEEs that might be connected to the guest,
-/// such as a confidential device.
-pub fn detect_attestable_devices() -> Vec<Tee> {
-    let mut additional_devices = vec![];
-
-    #[cfg(feature = "nvidia-attester")]
-    if nvidia::detect_platform() {
-        additional_devices.push(Tee::Nvidia);
-    }
-
-    if sample_device::detect_platform() {
-        additional_devices.push(Tee::SampleDevice);
-    }
-
-    #[cfg(feature = "hygon-dcu-attester")]
-    if hygon_dcu::detect_platform() {
-        additional_devices.push(Tee::HygonDcu);
-    }
-
-    // a (v)TPM as an additional device is not applicable in Azure or when using TDX (RTMRs are used for runtime measurements).
-    #[cfg(all(
-        feature = "tpm-attester",
-        not(feature = "tdx-attester"),
-        not(feature = "az-snp-vtpm-attester"),
-        not(feature = "az-tdx-vtpm-attester")
-    ))]
-    if detect_tee_type() != Tee::Tpm && tpm::detect_platform() {
-        tracing::warn!(
-            "The TPM device was detected as an additional device, but please note that it is not bound to the TEE, so there may be security risks."
-        );
-        additional_devices.push(Tee::Tpm);
-    }
-
-    additional_devices
 }

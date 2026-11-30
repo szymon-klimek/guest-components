@@ -5,9 +5,9 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use attester::{BoxedAttester, detect_attestable_devices, detect_tee_type};
+use attester::Attesters;
 use kbs_types::{HashAlgorithm, Tee};
-use std::{collections::HashMap, str::FromStr, sync::Arc};
+use std::{collections::HashMap, str::FromStr};
 use tokio::sync::{Mutex, RwLock};
 
 pub use attester::InitDataResult;
@@ -89,32 +89,31 @@ pub trait AttestationAPIs {
     /// Bind initdata
     async fn bind_init_data(&self, init_data: &[u8]) -> Result<InitDataResult>;
 
-    fn get_tee_type(&self) -> Tee;
+    fn get_tee_type(&self) -> Result<Tee>;
 
-    fn get_additional_tees(&self) -> Vec<Tee>;
+    fn get_additional_tees(&self) -> Result<Vec<Tee>>;
 }
 
 /// Attestation agent to provide attestation service.
 pub struct AttestationAgent {
-    primary_tee: Tee,
+    attesters: Attesters,
     config: RwLock<Config>,
     eventlog: Option<Mutex<EventLog>>,
     initdata: Option<String>,
-    primary_attester: Arc<BoxedAttester>,
-    additional_attesters: HashMap<Tee, BoxedAttester>,
 }
 
 impl AttestationAgent {
     pub async fn init(&mut self) -> Result<()> {
-        if self.primary_attester.supports_runtime_measurement() {
-            let eventlog = EventLog::new(self.primary_attester.clone()).await?;
+        let primary = self.attesters.get_primary_attester();
+        if primary.supports_runtime_measurement() {
+            let eventlog = EventLog::new(primary.clone()).await?;
             self.eventlog = Some(Mutex::new(eventlog));
         } else {
             warn!(
                 "The primary attester {:?} does not support runtime measurement; \
                  eventlog is disabled and runtime measurement extensions will report \
                  `not supported`.",
-                self.primary_tee
+                primary.get_tee()
             );
         }
 
@@ -130,7 +129,8 @@ impl AttestationAgent {
                 "initdata is not bound: the platform does not support runtime measurement, so the digest cannot be recorded in the eventlog"
             );
         };
-        if !self.primary_attester.supports_runtime_measurement() {
+        let mut eventlog = eventlog.lock().await;
+        if !eventlog.supports_runtime_measurement() {
             bail!(
                 "initdata is not bound to any measurement register, and this platform does not support runtime measurement, so it cannot be recorded in the eventlog"
             );
@@ -143,7 +143,7 @@ impl AttestationAgent {
             );
         }
         let pcr = self.config.read().await.eventlog_config.init_pcr;
-        let extended = extend_init_data_once(&mut *eventlog.lock().await, pcr, alg, digest).await?;
+        let extended = extend_init_data_once(&mut eventlog, pcr, alg, digest).await?;
         info!("Initdata measured into the eventlog (extended: {extended}).");
         Ok(())
     }
@@ -152,21 +152,11 @@ impl AttestationAgent {
     pub fn new(config: Config) -> Result<Self> {
         let config = RwLock::new(config);
 
-        let primary_tee = detect_tee_type();
-        let additional_tees = detect_attestable_devices();
-
-        let mut additional_attesters = HashMap::new();
-        for tee in additional_tees {
-            additional_attesters.insert(tee, tee.try_into()?);
-        }
-
         Ok(AttestationAgent {
-            primary_tee,
+            attesters: Attesters::new()?,
             config,
             eventlog: None,
             initdata: None,
-            additional_attesters,
-            primary_attester: Arc::new(primary_tee.try_into()?),
         })
     }
 
@@ -194,6 +184,7 @@ impl AttestationAPIs for AttestationAgent {
                         .ok_or(anyhow::anyhow!(
                             "kbs token config not configured in config file"
                         ))?,
+                    self.attesters.clone(),
                 )
                 .get_token(self.initdata.as_deref())
                 .await
@@ -211,6 +202,7 @@ impl AttestationAPIs for AttestationAgent {
                         .ok_or(anyhow::anyhow!(
                             "coco_as token config not configured in config file"
                         ))?,
+                    self.attesters.get_primary_attester().clone(),
                 )
                 .get_token()
                 .await
@@ -222,7 +214,8 @@ impl AttestationAPIs for AttestationAgent {
     /// data included.
     async fn get_evidence(&self, runtime_data: &[u8]) -> Result<Vec<u8>> {
         let evidence = self
-            .primary_attester
+            .attesters
+            .get_primary_attester()
             .get_evidence(runtime_data.to_vec())
             .await?;
         Ok(evidence.to_string().into_bytes())
@@ -233,8 +226,11 @@ impl AttestationAPIs for AttestationAgent {
     async fn get_additional_evidence(&self, runtime_data: &[u8]) -> Result<Vec<u8>> {
         let mut evidence = HashMap::new();
 
-        for (tee, attester) in &self.additional_attesters {
-            evidence.insert(*tee, attester.get_evidence(runtime_data.to_vec()).await?);
+        for attester in self.attesters.get_additional_attesters() {
+            evidence.insert(
+                attester.get_tee(),
+                attester.get_evidence(runtime_data.to_vec()).await?,
+            );
         }
 
         if evidence.is_empty() {
@@ -291,17 +287,20 @@ impl AttestationAPIs for AttestationAgent {
     /// binding, return `InitdataResult::Unsupported`; if it does but the register for it is
     /// unset, return `InitDataResult::NotBound`.
     async fn bind_init_data(&self, init_data: &[u8]) -> Result<InitDataResult> {
-        self.primary_attester.bind_init_data(init_data).await
+        self.attesters
+            .get_primary_attester()
+            .bind_init_data(init_data)
+            .await
     }
 
     /// Get the tee type of current platform. If no platform is detected,
     /// `Sample` will be returned.
-    fn get_tee_type(&self) -> Tee {
-        self.primary_tee
+    fn get_tee_type(&self) -> Result<Tee> {
+        Ok(self.attesters.get_primary_tee())
     }
 
-    fn get_additional_tees(&self) -> Vec<Tee> {
-        self.additional_attesters.keys().cloned().collect()
+    fn get_additional_tees(&self) -> Result<Vec<Tee>> {
+        Ok(self.attesters.get_additional_tees().collect())
     }
 }
 
@@ -360,7 +359,7 @@ mod tests {
     use attester::test_utils::FakeTdx;
     use std::collections::HashMap;
     use std::path::Path;
-    use std::sync::Mutex as StdMutex;
+    use std::sync::{Arc, Mutex as StdMutex};
 
     type Registers = Arc<StdMutex<HashMap<u64, Vec<u8>>>>;
 
@@ -373,8 +372,7 @@ mod tests {
             registers: registers.clone(),
             crash_after_extend,
         };
-        let attester: BoxedAttester = Box::new(fake);
-        EventLog::open(Arc::new(attester), &dir.join("eventlog"), dir.join("wal")).await
+        EventLog::open(Arc::new(fake), &dir.join("eventlog"), dir.join("wal")).await
     }
 
     async fn record(dir: &Path, registers: &Registers, digest: &[u8]) -> Result<bool> {
@@ -388,17 +386,11 @@ mod tests {
 
     /// An AA on a fake TDX platform with the eventlog enabled.
     async fn agent(dir: &Path, registers: &Registers) -> AttestationAgent {
-        let attester: BoxedAttester = Box::new(FakeTdx {
-            registers: registers.clone(),
-            crash_after_extend: false,
-        });
         AttestationAgent {
-            primary_tee: Tee::Tdx,
+            attesters: Attesters::new().unwrap(),
             config: RwLock::new(Config::default()),
             eventlog: Some(Mutex::new(open(dir, registers, false).await.unwrap())),
             initdata: None,
-            primary_attester: Arc::new(attester),
-            additional_attesters: HashMap::new(),
         }
     }
 

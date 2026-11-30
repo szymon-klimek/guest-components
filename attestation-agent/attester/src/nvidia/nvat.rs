@@ -45,21 +45,6 @@ enum Architecture {
     LS10,
 }
 
-pub fn detect_platform() -> bool {
-    if ensure_sdk_init().is_err() {
-        warn!("NVIDIA Attestation SDK could not be initialized.");
-        return false;
-    };
-
-    match get_device_evidence(None) {
-        Ok(ev) => !ev.is_empty(),
-        Err(e) => {
-            warn!("NVIDIA device detection failed due to: {}", e.to_string());
-            false
-        }
-    }
-}
-
 /// NRAS knows about "switch" and "gpu" but the expected evidence
 /// content is the same. nvidia-attester can compose a list of
 /// all CC enabled nvml/nscq devices using this evidence struct.
@@ -84,11 +69,60 @@ struct NvDeviceEvidence {
     device_evidence_list: Vec<NvDeviceReportAndCert>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NvDetector {
+    tee: kbs_types::Tee,
+}
+
+impl NvDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Nvidia,
+        }
+    }
+}
+
+impl Default for NvDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for NvDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "nvidia-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        if ensure_sdk_init().is_err() {
+            warn!("NVIDIA Attestation SDK could not be initialized.");
+            return Ok(None);
+        };
+
+        match get_device_evidence(None) {
+            Ok(ev) if !ev.is_empty() => Ok(Some(Box::new(NvAttester::default()))),
+            Ok(_) => Ok(None),
+            Err(e) => {
+                warn!("NVIDIA device detection failed due to: {}", e.to_string());
+                Ok(None)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NvAttester {}
 
 #[async_trait::async_trait]
 impl Attester for NvAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Nvidia
+    }
+
     /// Generate evidence for the NVIDIA devices. A 32 byte nonce is taken from the first 32
     /// report_data bytes. report_data shorter than 32 bytes is zero padded.
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {

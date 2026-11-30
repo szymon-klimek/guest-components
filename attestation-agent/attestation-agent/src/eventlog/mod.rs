@@ -10,11 +10,10 @@ use std::{
     fs::{File, remove_file},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use attester::BoxedAttester;
+use attester::SharedAttester;
 use const_format::concatcp;
 
 use kbs_types::HashAlgorithm;
@@ -33,7 +32,7 @@ pub const WAL_CACHE: &str = concatcp!(EVENTLOG_PARENT_DIR_PATH, "/.wal_event_ent
 
 pub struct EventLog {
     writer: Box<dyn Writer>,
-    rtmr_extender: Arc<BoxedAttester>,
+    rtmr_extender: SharedAttester,
     alg: HashAlgorithm,
     log_path: PathBuf,
     wal_path: PathBuf,
@@ -112,7 +111,7 @@ impl EventLog {
         (tcg2_event.to_le_bytes(), digest)
     }
 
-    pub async fn new(rtmr_extender: Arc<BoxedAttester>) -> Result<Self> {
+    pub async fn new(rtmr_extender: SharedAttester) -> Result<Self> {
         tokio::fs::create_dir_all(EVENTLOG_PARENT_DIR_PATH)
             .await
             .context("create eventlog parent dir")?;
@@ -120,7 +119,7 @@ impl EventLog {
     }
 
     pub(crate) async fn open(
-        rtmr_extender: Arc<BoxedAttester>,
+        rtmr_extender: SharedAttester,
         log_path: &Path,
         wal_path: PathBuf,
     ) -> Result<Self> {
@@ -181,6 +180,10 @@ impl EventLog {
                 wal_path,
             }),
         }
+    }
+
+    pub(crate) fn supports_runtime_measurement(&self) -> bool {
+        self.rtmr_extender.supports_runtime_measurement()
     }
 
     /// Contents of the logged events with this domain and operation, oldest first.
@@ -351,7 +354,7 @@ impl Display for Event<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use attester::detect_tee_type;
+    use attester::Attesters;
     use attester::test_utils::FakeTdx;
     use rstest::rstest;
     use std::collections::HashMap;
@@ -459,8 +462,7 @@ mod tests {
     }
 
     async fn open_fake(dir: &Path, fake: FakeTdx) -> Result<EventLog> {
-        let attester: BoxedAttester = Box::new(fake);
-        EventLog::open(Arc::new(attester), &dir.join("eventlog"), dir.join("wal")).await
+        EventLog::open(Arc::new(fake), &dir.join("eventlog"), dir.join("wal")).await
     }
 
     fn event() -> Event<'static> {
@@ -567,13 +569,14 @@ mod tests {
             content: lines.clone(),
             pos: 0,
         };
-        let tee = detect_tee_type();
-        let rtmr_extender =
-            BoxedAttester::try_from(tee).expect("Failed to create BoxedAttester from Tee type");
+        let rtmr_extender = Attesters::new()
+            .expect("Failed to initialize attesters")
+            .get_primary_attester()
+            .clone();
 
         let mut el = EventLog {
             writer: Box::new(tw),
-            rtmr_extender: Arc::new(rtmr_extender),
+            rtmr_extender,
             alg: HashAlgorithm::Sha384,
             log_path: EVENTLOG_PATH.into(),
             wal_path: WAL_CACHE.into(),
@@ -652,10 +655,11 @@ mod tests {
         if std::path::Path::new(EVENTLOG_PATH).exists() {
             std::fs::remove_file(EVENTLOG_PATH).unwrap();
         }
-        let tee = detect_tee_type();
-        let rtmr_extender =
-            BoxedAttester::try_from(tee).expect("Failed to create BoxedAttester from Tee type");
-        let mut eventlog = EventLog::new(Arc::new(rtmr_extender)).await.unwrap();
+        let rtmr_extender = Attesters::new()
+            .expect("Failed to initialize attesters")
+            .get_primary_attester()
+            .clone();
+        let mut eventlog = EventLog::new(rtmr_extender).await.unwrap();
         eventlog
             .extend_entry(
                 Event {
@@ -688,10 +692,11 @@ mod tests {
         f.sync_all().unwrap();
         drop(f);
 
-        let tee = detect_tee_type();
-        let rtmr_extender =
-            BoxedAttester::try_from(tee).expect("Failed to create BoxedAttester from Tee type");
-        let mut eventlog = EventLog::new(Arc::new(rtmr_extender)).await.unwrap();
+        let rtmr_extender = Attesters::new()
+            .expect("Failed to initialize attesters")
+            .get_primary_attester()
+            .clone();
+        let mut eventlog = EventLog::new(rtmr_extender).await.unwrap();
         eventlog
             .extend_entry(
                 Event {

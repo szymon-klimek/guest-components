@@ -7,10 +7,10 @@ mod server;
 
 use anyhow::*;
 use attestation_agent::{AttestationAPIs, AttestationAgent, config::Config, initdata::Initdata};
+use attester::Attesters;
 use clap::Parser;
-use const_format::concatcp;
 use shadow_rs::shadow;
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::LazyLock};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{debug, info};
 use tracing_subscriber::{EnvFilter, fmt::Subscriber};
@@ -21,17 +21,19 @@ const DEFAULT_ATTESTATION_AGENT_ADDR: &str = "127.0.0.1:50002";
 
 const FEATURE_INFO: &str = include_str!(concat!(env!("OUT_DIR"), "/version"));
 const DIRTY_SUFFIX: &str = if build::GIT_CLEAN { "" } else { " (dirty)" };
-const VERSION: &str = concatcp!(
-    build::LAST_TAG,
-    "-",
-    build::SHORT_COMMIT,
-    DIRTY_SUFFIX,
-    "\n",
-    FEATURE_INFO
-);
+static VERSION: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}-{}{}\nsupported attesters: {}\n{}",
+        build::LAST_TAG,
+        build::SHORT_COMMIT,
+        DIRTY_SUFFIX,
+        Attesters::get_compiled_attesters_names().join(", "),
+        FEATURE_INFO
+    )
+});
 
 #[derive(Debug, Parser)]
-#[command(author, version = VERSION)]
+#[command(author, version = VERSION.as_str())]
 struct Cli {
     /// Attestation gRPC Unix socket addr.
     ///
@@ -78,11 +80,12 @@ pub async fn main() -> Result<()> {
 \_| |_/ \__| \__|\___||___/ \__|\__,_| \__||_| \___/ |_| |_|    \_| |_/ \__, | \___||_| |_| \__|
                                                                          __/ |                  
                                                                         |___/                                                                  
-version: {VERSION}
+version: {}
 buildtime: {}
 loglevel: {env_filter}
 rpc: grpc
 ",
+        VERSION.as_str(),
         build::BUILD_TIME,
     );
 

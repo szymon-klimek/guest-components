@@ -28,18 +28,48 @@ fn get_libos_type() -> SgxLibOsType {
     }
 }
 
-pub fn detect_platform() -> bool {
-    match get_libos_type() {
-        SgxLibOsType::Invalid => false,
-        SgxLibOsType::Occlum => true,
-        SgxLibOsType::Gramine => true,
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 struct SgxDcapAttesterEvidence {
     /// Base64 encoded SGX quote.
     quote: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SgxDcapDetector {
+    tee: kbs_types::Tee,
+}
+
+impl SgxDcapDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Sgx,
+        }
+    }
+}
+
+impl Default for SgxDcapDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for SgxDcapDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "sgx-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        match get_libos_type() {
+            SgxLibOsType::Invalid => Ok(None),
+            SgxLibOsType::Occlum | SgxLibOsType::Gramine => {
+                Ok(Some(Box::new(SgxDcapAttester::default())))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +77,10 @@ pub struct SgxDcapAttester {}
 
 #[async_trait::async_trait]
 impl Attester for SgxDcapAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Sgx
+    }
+
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         if report_data.len() > 64 {
             bail!("SGX Attester: Report data should be SHA384 base64 String");

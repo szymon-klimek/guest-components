@@ -16,12 +16,42 @@ use tracing::{debug, info};
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
-pub fn detect_platform() -> bool {
-    match is_snp_cvm() {
-        Ok(is_snp) => is_snp,
-        Err(err) => {
-            debug!("Failed to retrieve Azure HCL data from vTPM: {err}");
-            false
+#[derive(Debug, Clone, Copy)]
+pub struct AzSnpVtpmDetector {
+    tee: kbs_types::Tee,
+}
+
+impl AzSnpVtpmDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::AzSnpVtpm,
+        }
+    }
+}
+
+impl Default for AzSnpVtpmDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for AzSnpVtpmDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "az-snp-vtpm-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        match is_snp_cvm() {
+            Ok(true) => Ok(Some(Box::new(AzSnpVtpmAttester))),
+            Ok(false) => Ok(None),
+            Err(err) => {
+                debug!("Failed to retrieve Azure HCL data from vTPM: {err}");
+                Ok(None)
+            }
         }
     }
 }
@@ -119,6 +149,10 @@ fn get_evidence_sync(
 
 #[async_trait::async_trait]
 impl Attester for AzSnpVtpmAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::AzSnpVtpm
+    }
+
     async fn get_evidence(&self, report_data: Vec<u8>) -> anyhow::Result<TeeEvidence> {
         // Read the runtime eventlog (AAEL) before entering the blocking section:
         // `read_eventlog` is async, whereas the vTPM calls below are blocking.

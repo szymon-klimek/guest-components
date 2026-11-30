@@ -10,11 +10,48 @@ use serde::{Deserialize, Serialize};
 
 const CCA_CHALLENGE_SIZE: usize = 64;
 
-pub fn detect_platform() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    return TsmReportPath::new(TsmReportProvider::Cca).is_ok();
-    #[cfg(not(target_arch = "aarch64"))]
-    return false;
+#[derive(Debug, Clone, Copy)]
+pub struct CcaDetector {
+    tee: kbs_types::Tee,
+}
+
+impl CcaDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Cca,
+        }
+    }
+}
+
+impl Default for CcaDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for CcaDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "cca-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        #[cfg(target_arch = "aarch64")]
+        {
+            if TsmReportPath::new(TsmReportProvider::Cca).is_ok() {
+                Ok(Some(Box::new(CcaAttester::default())))
+            } else {
+                Ok(None)
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -28,6 +65,10 @@ struct CcaEvidence {
 
 #[async_trait::async_trait]
 impl Attester for CcaAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Cca
+    }
+
     async fn get_evidence(&self, mut challenge: Vec<u8>) -> Result<TeeEvidence> {
         if challenge.len() > CCA_CHALLENGE_SIZE {
             bail!("CCA Attester: Challenge size must be {CCA_CHALLENGE_SIZE} bytes or less.");

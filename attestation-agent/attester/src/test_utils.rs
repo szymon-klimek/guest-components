@@ -27,6 +27,10 @@ impl FakeTdx {
 
 #[async_trait::async_trait]
 impl Attester for FakeTdx {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Tdx
+    }
+
     async fn get_evidence(&self, _: Vec<u8>) -> Result<TeeEvidence> {
         Ok(TeeEvidence::Null)
     }

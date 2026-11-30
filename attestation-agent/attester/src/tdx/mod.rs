@@ -31,8 +31,42 @@ const TDX_GUEST_IOCTL: &str = "/dev/tdx_guest";
 
 const LIBTDX_ENABLED: bool = cfg!(feature = "tdx-attest-dcap-ioctls");
 
-pub fn detect_platform() -> bool {
-    TsmReportPath::new(TsmReportProvider::Tdx).is_ok() || Path::new(TDX_GUEST_IOCTL).exists()
+#[derive(Debug, Clone, Copy)]
+pub struct TdxDetector {
+    tee: kbs_types::Tee,
+}
+
+impl TdxDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Tdx,
+        }
+    }
+}
+
+impl Default for TdxDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for TdxDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "tdx-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> Result<Option<crate::BoxedAttester>> {
+        if !(TsmReportPath::new(TsmReportProvider::Tdx).is_ok()
+            || Path::new(TDX_GUEST_IOCTL).exists())
+        {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(TdxAttester::new())))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,6 +165,10 @@ impl TdxAttester {
 
 #[async_trait::async_trait]
 impl Attester for TdxAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Tdx
+    }
+
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         if report_data.len() > TDX_REPORT_DATA_SIZE {
             bail!("TDX Attester: Report data must be no more than {TDX_REPORT_DATA_SIZE} bytes");

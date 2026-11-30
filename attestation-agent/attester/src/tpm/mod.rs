@@ -27,6 +27,43 @@ pub struct Evidence {
     pub ak_public: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TpmDetector {
+    tee: kbs_types::Tee,
+}
+
+impl TpmDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Tpm,
+        }
+    }
+}
+
+impl Default for TpmDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for TpmDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "tpm-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> Result<Option<crate::BoxedAttester>> {
+        // Match the original detection policy: an unusable TPM is not selected.
+        match TpmAttester::new() {
+            Ok(attester) => Ok(Some(Box::new(attester))),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
 /// TpmAttester struct holds the path to the detected TPM device.
 #[derive(Debug, Default)]
 pub struct TpmAttester {
@@ -54,13 +91,12 @@ impl TpmAttester {
     }
 }
 
-/// Detects if the platform is supported by checking if a TpmAttester can be created.
-pub fn detect_platform() -> bool {
-    TpmAttester::new().is_ok()
-}
-
 #[async_trait::async_trait]
 impl Attester for TpmAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Tpm
+    }
+
     /// Get evidence for the TPM attester.
     async fn get_evidence(&self, mut report_data: Vec<u8>) -> Result<TeeEvidence> {
         // Ensure report_data is exactly 64 bytes,
@@ -116,5 +152,45 @@ impl Attester for TpmAttester {
             .ok_or_else(|| anyhow!("Register index out of bounds"))?;
         let pcr_value = hex::decode(target_pcr)?;
         Ok(pcr_value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TeeDetector;
+
+    #[test]
+    fn constructor_failure_is_treated_as_absent() {
+        const CHILD: &str = "ATTESTER_TEST_TPM_CONSTRUCTOR_FAILURE";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(TpmAttester::new().is_err());
+            assert!(TpmDetector::new().detect_tee().unwrap().is_none());
+            return;
+        }
+
+        // Isolate environment overrides from parallel tests. No TPM is accessed:
+        // /dev/null satisfies the path check, then AK parsing fails in new().
+        let executable = std::env::current_exe().unwrap();
+        let missing_device = executable.join("missing-tpm-device");
+        for device in [missing_device.as_path(), std::path::Path::new("/dev/null")] {
+            let output = std::process::Command::new(&executable)
+                .args([
+                    "--exact",
+                    "tpm::tests::constructor_failure_is_treated_as_absent",
+                ])
+                .env(CHILD, "1")
+                .env("AA_TPM_DEVICE", device)
+                .env("AA_TPM_AK_HANDLE", "invalid")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "TPM detection regression for {}:\n{}\n{}",
+                device.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

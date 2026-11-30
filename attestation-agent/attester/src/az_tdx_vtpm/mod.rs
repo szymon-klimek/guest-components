@@ -19,12 +19,42 @@ use zerocopy::IntoBytes;
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
-pub fn detect_platform() -> bool {
-    match is_tdx_cvm() {
-        Ok(tdx) => tdx,
-        Err(err) => {
-            debug!("Couldn't perform Azure TDX platform detection: {err}");
-            false
+#[derive(Debug, Clone, Copy)]
+pub struct AzTdxVtpmDetector {
+    tee: kbs_types::Tee,
+}
+
+impl AzTdxVtpmDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::AzTdxVtpm,
+        }
+    }
+}
+
+impl Default for AzTdxVtpmDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for AzTdxVtpmDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "az-tdx-vtpm-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        match is_tdx_cvm() {
+            Ok(true) => Ok(Some(Box::new(AzTdxVtpmAttester))),
+            Ok(false) => Ok(None),
+            Err(err) => {
+                debug!("Couldn't perform Azure TDX platform detection: {err}");
+                Ok(None)
+            }
         }
     }
 }
@@ -80,6 +110,10 @@ fn get_evidence_sync(
 
 #[async_trait::async_trait]
 impl Attester for AzTdxVtpmAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::AzTdxVtpm
+    }
+
     async fn get_evidence(&self, report_data: Vec<u8>) -> Result<TeeEvidence> {
         // Read the runtime eventlog (AAEL) before entering the blocking section:
         // `read_eventlog` is async, whereas the vTPM calls below are blocking.

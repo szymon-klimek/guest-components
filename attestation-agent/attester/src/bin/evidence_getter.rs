@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use attester::{BoxedAttester, detect_attestable_devices, detect_tee_type};
+use attester::Attesters;
 use clap::Parser;
 use kbs_types::Tee;
 use std::io::Read;
@@ -68,18 +68,17 @@ async fn main() {
         }
     }
 
-    let tee = detect_tee_type();
-    let evidence = TryInto::<BoxedAttester>::try_into(tee)
-        .expect("Failed to initialize attester.")
+    let attesters = Attesters::new().expect("Failed to initialize attesters.");
+    let attester = attesters.get_primary_attester();
+    let tee = attester.get_tee();
+    let evidence = attester
         .get_evidence(adjust_report_data(tee, &report_data))
         .await
         .expect("get evidence failed");
-    println!("{:?}:{evidence}", detect_tee_type());
+    println!("{tee:?}:{evidence}");
 
-    for tee in detect_attestable_devices() {
-        let attester =
-            TryInto::<BoxedAttester>::try_into(tee).expect("Failed to initialize device attester");
-
+    for attester in attesters.get_additional_attesters() {
+        let tee = attester.get_tee();
         let evidence = attester
             .get_evidence(report_data.clone())
             .await

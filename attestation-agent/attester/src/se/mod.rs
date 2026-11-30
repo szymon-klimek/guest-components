@@ -36,10 +36,6 @@ impl UserData {
     }
 }
 
-pub fn detect_platform() -> bool {
-    misc::pv_guest_bit_set()
-}
-
 #[repr(C)]
 #[serde_as]
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,11 +77,52 @@ pub struct SeAttestationResponse {
     image_hdr_tags: BootHdrTags,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SeDetector {
+    tee: kbs_types::Tee,
+}
+
+impl SeDetector {
+    pub const fn new() -> Self {
+        Self {
+            tee: kbs_types::Tee::Se,
+        }
+    }
+}
+
+impl Default for SeDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::TeeDetector for SeDetector {
+    fn get_attester_name(&self) -> &'static str {
+        "se-attester"
+    }
+
+    fn get_tee(&self) -> kbs_types::Tee {
+        self.tee
+    }
+
+    fn detect_tee(&self) -> anyhow::Result<Option<crate::BoxedAttester>> {
+        if !misc::pv_guest_bit_set() {
+            return Ok(None);
+        }
+
+        Ok(Some(Box::new(SeAttester::default())))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct SeAttester {}
 
 #[async_trait::async_trait]
 impl Attester for SeAttester {
+    fn get_tee(&self) -> kbs_types::Tee {
+        kbs_types::Tee::Se
+    }
+
     async fn get_evidence(&self, req: Vec<u8>) -> Result<TeeEvidence> {
         let request: SeAttestationRequest = serde_json::from_slice(&req)?;
         let SeAttestationRequest {
